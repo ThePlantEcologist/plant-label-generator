@@ -1,9 +1,14 @@
 # Keeps the free Supabase project from pausing.
 #
-# Supabase pauses free projects after about 7 days without database activity.
-# This job pings the database every 2 days. It uses the *publishable* key,
-# which can only call the harmless ping_keepalive() function (see
-# supabase_setup.sql), so no private key is stored in GitHub.
+# Supabase pauses free projects that get too little database activity over a
+# week; its docs say "a few user requests to the database each day" is
+# typically enough. One ping every 2 days was NOT enough (the project paused
+# in Nov 2026), so this now runs every 6 hours and makes 3 database requests
+# each time: about 12 a day.
+#
+# It uses the *publishable* key, which can only call the harmless
+# ping_keepalive() function (see supabase_setup.sql), so no private key is
+# stored in GitHub.
 #
 # GitHub also turns off scheduled workflows in public repos after 60 days
 # with no commits. The last step re-enables this workflow on every run,
@@ -14,12 +19,13 @@
 #     SUPABASE_URL              https://YOUR-PROJECT-REF.supabase.co
 #     SUPABASE_PUBLISHABLE_KEY  sb_publishable_...
 # Then Actions tab > "Supabase keep-alive" > Run workflow, to test it.
+# If a run fails, GitHub emails you; check the Supabase dashboard the same day.
 
 name: Supabase keep-alive
 
 on:
   schedule:
-    - cron: "23 13 */2 * *" # every 2 days, 13:23 UTC (morning in NC)
+    - cron: "17 */6 * * *" # every 6 hours, at 17 minutes past
   workflow_dispatch: {}
 
 permissions:
@@ -29,12 +35,13 @@ permissions:
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
-      - name: Ping Supabase
+      - name: Ping Supabase (3 database requests)
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+          PINGS: "3"
         run: |
           if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_KEY" ]; then
             echo "::error::Add SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY as repository secrets."
@@ -43,17 +50,29 @@ jobs:
           headers=(-H "apikey: $SUPABASE_KEY" -H "Content-Type: application/json")
           # Legacy anon keys are JWTs and also need a Bearer header.
           case "$SUPABASE_KEY" in eyJ*) headers+=(-H "Authorization: Bearer $SUPABASE_KEY");; esac
-          for attempt in 1 2 3; do
-            if response=$(curl -sS --fail-with-body --max-time 30 -X POST \
-                 "${SUPABASE_URL%/}/rest/v1/rpc/ping_keepalive" "${headers[@]}" -d '{}'); then
-              echo "Supabase pinged at $response"
-              exit 0
+
+          ping_once() {
+            local attempt response
+            for attempt in 1 2 3; do
+              if response=$(curl -sS --fail-with-body --max-time 30 -X POST \
+                   "${SUPABASE_URL%/}/rest/v1/rpc/ping_keepalive" "${headers[@]}" -d '{}' 2>&1); then
+                echo "Supabase pinged at $response"
+                return 0
+              fi
+              echo "Attempt $attempt failed: $response"
+              sleep 20
+            done
+            return 1
+          }
+
+          for ping in $(seq 1 "$PINGS"); do
+            if ! ping_once; then
+              echo "::error::Couldn't reach Supabase on ping $ping. If the project is paused, resume it from the Supabase dashboard (Resume project)."
+              exit 1
             fi
-            echo "Attempt $attempt failed: $response"
-            sleep 20
+            [ "$ping" -lt "$PINGS" ] && sleep 15
           done
-          echo "::error::Couldn't reach Supabase. If the project is paused, resume it from the Supabase dashboard."
-          exit 1
+          echo "All $PINGS pings succeeded."
 
       - name: Keep this schedule from being turned off
         if: always()

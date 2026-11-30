@@ -106,11 +106,13 @@ the `localhost` redirect URI.
 
 ### Keep Supabase from pausing
 
-Free Supabase projects pause after about a week with no database activity.
-The included GitHub Action (`.github/workflows/supabase-keepalive.yml`)
-pings the database every 2 days so that never happens, even during slow
-months. It uses only the publishable key, which can do nothing except
-update a timestamp.
+Free Supabase projects pause when they get too little database activity
+over a week. Supabase says a few requests a day is typically enough. The
+included GitHub Action (`.github/workflows/supabase-keepalive.yml`) runs
+every 6 hours and makes 3 small database requests each time, about 12 a day.
+(A ping every 2 days turned out not to be enough.) It uses only the
+publishable key, which can do nothing except update a timestamp. If a run
+fails, GitHub emails you, so you can resume the project the same day.
 
 1. In GitHub, open the repo's **Settings > Secrets and variables > Actions >
    New repository secret** and add:
